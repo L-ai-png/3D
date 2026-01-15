@@ -1,0 +1,444 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>知舍 - 柳编 3D 双手交互系统</title>
+    <style>
+        :root {
+            --bg-color: #0c0b0a;
+            --accent-color: #a67c52; 
+            --ui-bg: rgba(24, 22, 20, 0.85); /* 提高透明度，减少遮挡感 */
+            --text-color: #f2e6d9;
+            --lock-color: #ff9800;
+        }
+
+        body, html {
+            margin: 0; padding: 0; width: 100%; height: 100%;
+            overflow: hidden; background-color: var(--bg-color);
+            color: var(--text-color); font-family: 'PingFang SC', 'Microsoft YaHei', sans-serif;
+        }
+
+        #app-container { position: relative; width: 100%; height: 100%; }
+        .render-layer { position: absolute; top: 0; left: 0; width: 100%; height: 100%; z-index: 1; }
+
+        #ui-panel {
+            position: absolute; 
+            top: 20px; 
+            left: 20px; 
+            z-index: 100;
+            pointer-events: none; 
+            width: 280px; /* 缩小宽度，减少遮挡 */
+        }
+
+        .status-card {
+            background: var(--ui-bg); 
+            padding: 18px; 
+            border-radius: 20px;
+            margin-bottom: 15px; 
+            border: 1px solid rgba(166, 124, 82, 0.2);
+            backdrop-filter: blur(15px); 
+            pointer-events: auto;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.5);
+        }
+
+        .brand-header {
+            margin: 0 0 12px 0; 
+            font-size: 20px; /* 调整字号以适应长标题 */
+            color: var(--accent-color); 
+            font-weight: 700; 
+            letter-spacing: 1px;
+            line-height: 1.4;
+            display: flex;
+            align-items: flex-start;
+        }
+
+        .brand-header::before {
+            content: '';
+            display: inline-block;
+            width: 3px;
+            height: 18px;
+            background: var(--accent-color);
+            margin-right: 10px;
+            margin-top: 5px;
+            border-radius: 2px;
+            flex-shrink: 0;
+        }
+
+        .badge {
+            display: inline-flex; align-items: center; padding: 4px 12px;
+            border-radius: 20px; font-size: 10px; font-weight: bold;
+            letter-spacing: 1px; text-transform: uppercase;
+            transition: all 0.3s ease;
+        }
+        .badge-live { background: #4caf50; color: white; }
+        .badge-locked { 
+            background: var(--lock-color); color: #000; 
+            animation: pulse 1s infinite alternate;
+        }
+        @keyframes pulse { from { opacity: 0.8; } to { opacity: 1; box-shadow: 0 0 15px var(--lock-color); } }
+
+        .badge-off { background: #555; color: #ccc; }
+
+        p { margin: 0; font-size: 12px; opacity: 0.85; line-height: 1.6; color: #dcd0c5; }
+
+        #gesture-preview-container {
+            position: absolute; bottom: 20px; right: 20px; width: 200px; height: 150px;
+            background: #000; border-radius: 20px; overflow: hidden;
+            border: 1px solid var(--accent-color); z-index: 100;
+            box-shadow: 0 15px 40px rgba(0,0,0,0.8);
+        }
+
+        #video-input, #gesture-canvas {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            object-fit: cover; transform: scaleX(-1);
+        }
+
+        #loading-screen {
+            position: fixed; inset: 0; background: var(--bg-color);
+            display: flex; flex-direction: column; align-items: center;
+            justify-content: center; z-index: 9999; transition: opacity 1.5s ease;
+        }
+
+        .willow-loader {
+            width: 60px; height: 60px; border: 3px solid rgba(166, 124, 82, 0.1);
+            border-top: 3px solid var(--accent-color); border-radius: 50%;
+            animation: spin 1s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+        }
+
+        @keyframes spin { 0% { transform: rotate(0deg); } 100% { transform: rotate(360deg); } }
+
+        .hand-indicator {
+            position: fixed; width: 24px; height: 24px; border: 2px solid #fff;
+            border-radius: 50%; pointer-events: none; z-index: 9999;
+            display: none; box-shadow: 0 0 15px var(--accent-color);
+            background: rgba(166, 124, 82, 0.4);
+            transition: all 0.2s;
+        }
+        .hand-indicator.fist {
+            background: var(--lock-color);
+            transform: scale(1.3);
+            border-color: #000;
+        }
+    </style>
+
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/drawing_utils/drawing_utils.js"></script>
+</head>
+<body>
+
+<div id="loading-screen">
+    <div class="willow-loader"></div>
+    <p style="margin-top: 25px; letter-spacing: 2px; color: #a67c52; font-weight: bold;">知舍 - 正在为您编织...</p>
+</div>
+
+<!-- 双手追踪视觉点 -->
+<div id="hand-ptr-0" class="hand-indicator"></div>
+<div id="hand-ptr-1" class="hand-indicator"></div>
+
+<div id="app-container">
+    <div id="ui-panel">
+        <div class="status-card">
+            <div class="brand-header">知舍 柳编猫窝3D交互技术</div>
+            <div id="cam-status" class="badge badge-off">初始化摄像头</div>
+            <p style="margin-top: 12px;" id="gesture-hint">
+                <b>左手功能：</b>旋转控制。握拳锁死垂直角与当前大小。<br>
+                <b>右手功能：</b>旋转控制。捏合/张开控制唯一缩放。<br>
+                <b>防误触：</b>左手动作不再影响缩放比例。
+            </p>
+        </div>
+    </div>
+
+    <div id="gesture-preview-container">
+        <video id="video-input"></video>
+        <canvas id="gesture-canvas"></canvas>
+    </div>
+
+    <div id="canvas-container" class="render-layer"></div>
+</div>
+
+<script>
+/**
+ * 配置项
+ */
+const CONFIG = {
+    colors: {
+        willow: 0x8a5a3c, 
+        highlight: 0xd9b38c
+    },
+    nest: {
+        radius: 200,        
+        wallMaxHeight: 250, 
+        frontMinHeight: 50, 
+        flatBaseRatio: 0.35, 
+        density: 76         
+    },
+    interaction: {
+        minScale: 0.4,
+        maxScale: 2.8,
+        rotSensitivityY: 18.0, 
+        rotSensitivityX: 14.0, 
+        lerpFactor: 0.25        
+    }
+};
+
+let state = {
+    width: window.innerWidth,
+    height: window.innerHeight,
+    targetRotation: { x: 0.4, y: 0.5 },
+    currentRotation: { x: 0.4, y: 0.5 },
+    targetScale: 1.0,
+    currentScale: 1.0,
+    lastHandPositions: [], 
+    lastPinchDistances: [0, 0], 
+    isLocked: false, 
+    model: null
+};
+
+/**
+ * 1. 3D 环境初始化
+ */
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, state.width / state.height, 1, 5000);
+camera.position.z = 1100;
+camera.position.y = 200;
+
+const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+renderer.setPixelRatio(window.devicePixelRatio);
+renderer.setSize(state.width, state.height);
+renderer.toneMapping = THREE.ReinhardToneMapping;
+document.getElementById('canvas-container').appendChild(renderer.domElement);
+
+scene.add(new THREE.AmbientLight(0xffffff, 0.55));
+const directional = new THREE.DirectionalLight(0xffecd2, 1.3);
+directional.position.set(500, 800, 400);
+scene.add(directional);
+
+/**
+ * 2. 几何建模
+ */
+function createWillowShell() {
+    const shellGroup = new THREE.Group();
+    const material = new THREE.MeshStandardMaterial({ 
+        color: CONFIG.colors.willow,
+        roughness: 0.8,
+        metalness: 0.15,
+        side: THREE.DoubleSide
+    });
+
+    const { radius, wallMaxHeight, frontMinHeight, flatBaseRatio, density } = CONFIG.nest;
+
+    for (let i = 0; i < density; i++) {
+        const angle = (i / density) * Math.PI * 2;
+        const points = [];
+        const segs = 40;
+        const cosA = Math.cos(angle);
+        let targetH = ((cosA + 1) / 2) * (wallMaxHeight - frontMinHeight) + frontMinHeight;
+        const frontProximity = Math.abs(angle - Math.PI);
+        if (frontProximity < 0.7) {
+            targetH *= (0.65 + 0.35 * (frontProximity / 0.7));
+        }
+
+        for (let j = 0; j <= segs; j++) {
+            const t = j / segs;
+            let x, y, z;
+            if (t < flatBaseRatio) {
+                const r = radius * (t / flatBaseRatio);
+                x = Math.cos(angle) * r; y = 0; z = Math.sin(angle) * r;
+            } else {
+                const wallT = (t - flatBaseRatio) / (1 - flatBaseRatio);
+                const r = radius + Math.sin(wallT * Math.PI) * 35;
+                x = Math.cos(angle) * r; y = wallT * targetH; z = Math.sin(angle) * r;
+            }
+            points.push(new THREE.Vector3(x, y, z));
+        }
+        const curve = new THREE.CatmullRomCurve3(points);
+        shellGroup.add(new THREE.Mesh(new THREE.TubeGeometry(curve, 48, 2.5, 6, false), material));
+    }
+
+    const levels = 58;
+    for (let i = 0; i < levels; i++) {
+        const t = i / levels;
+        const points = [];
+        const ringSegs = 160;
+        for (let j = 0; j <= ringSegs; j++) {
+            const angle = (j / ringSegs) * Math.PI * 2;
+            const cosA = Math.cos(angle);
+            let targetH = ((cosA + 1) / 2) * (wallMaxHeight - frontMinHeight) + frontMinHeight;
+            if (Math.abs(angle - Math.PI) < 0.7) targetH *= (0.65 + 0.35 * (Math.abs(angle - Math.PI) / 0.7));
+
+            let x, y, z, r;
+            if (t < 0.1) { r = radius * (t / 0.1); y = 0; }
+            else { 
+                const wallT = (t - 0.1) / (1 - 0.1); 
+                y = wallT * targetH; 
+                r = radius + Math.sin(wallT * Math.PI) * 35; 
+            }
+            const weave = Math.sin(angle * density) * 3 * (i % 2 === 0 ? 1 : -1);
+            points.push(new THREE.Vector3(Math.cos(angle) * (r + weave), y + Math.sin(angle * 12) * 0.4, Math.sin(angle) * (r + weave)));
+        }
+        if (points.length > 3) {
+            const curve = new THREE.CatmullRomCurve3(points, true);
+            shellGroup.add(new THREE.Mesh(new THREE.TubeGeometry(curve, points.length * 2, 2.2, 6, true), material));
+        }
+    }
+    // 稍微向右偏移模型，以防被左侧 UI 挡住
+    shellGroup.position.set(50, -wallMaxHeight / 4, 0);
+    scene.add(shellGroup);
+    state.model = shellGroup;
+}
+
+/**
+ * 手势辅助：握拳检测
+ */
+function isFist(landmarks) {
+    const tips = [8, 12, 16, 20];
+    const roots = [5, 9, 13, 17];
+    let folded = 0;
+    for (let i = 0; i < 4; i++) {
+        if (landmarks[tips[i]].y > landmarks[roots[i]].y) folded++;
+    }
+    return folded >= 3; 
+}
+
+/**
+ * 手势辅助：单手捏合
+ */
+function getPinchDist(landmarks) {
+    const dx = landmarks[4].x - landmarks[8].x;
+    const dy = landmarks[4].y - landmarks[8].y;
+    return Math.sqrt(dx*dx + dy*dy);
+}
+
+/**
+ * 3. 手势系统核心逻辑
+ */
+function initGestureSystem() {
+    const video = document.getElementById('video-input');
+    const canvas = document.getElementById('gesture-canvas');
+    const ctx = canvas.getContext('2d');
+    const badge = document.getElementById('cam-status');
+    const ptrs = [document.getElementById('hand-ptr-0'), document.getElementById('hand-ptr-1')];
+
+    const hands = new Hands({ locateFile: (f) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${f}` });
+    hands.setOptions({ maxNumHands: 2, modelComplexity: 1, minDetectionConfidence: 0.7, minTrackingConfidence: 0.7 });
+
+    hands.onResults((res) => {
+        ctx.save();
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(res.image, 0, 0, canvas.width, canvas.height);
+        ptrs.forEach(p => p.style.display = 'none');
+
+        let currentHandStates = [];
+        let physicalLeftHandFist = false;
+
+        if (res.multiHandLandmarks && res.multiHandLandmarks.length > 0) {
+            res.multiHandLandmarks.forEach((mark, i) => {
+                if (i > 1) return;
+                const handednessLabel = res.multiHandedness[i].label; 
+                const isPhysicalLeft = handednessLabel === "Right"; 
+                const fist = isFist(mark);
+                if (isPhysicalLeft && fist) physicalLeftHandFist = true;
+
+                const point9 = mark[9]; 
+                const sx = (1 - point9.x) * window.innerWidth;
+                const sy = point9.y * window.innerHeight;
+                
+                ptrs[i].style.display = 'block';
+                ptrs[i].style.left = sx + 'px';
+                ptrs[i].style.top = sy + 'px';
+                ptrs[i].className = (isPhysicalLeft && fist) ? 'hand-indicator fist' : 'hand-indicator';
+
+                currentHandStates.push({ 
+                    pos: { x: point9.x, y: point9.y }, 
+                    isFist: fist,
+                    pinch: getPinchDist(mark),
+                    isLeft: isPhysicalLeft
+                });
+                
+                const drawColor = (isPhysicalLeft && fist) ? '#ff9800' : '#a67c52';
+                drawConnectors(ctx, mark, HAND_CONNECTIONS, {color: drawColor, lineWidth: 3});
+                drawLandmarks(ctx, mark, {color: '#fff', radius: 2});
+            });
+
+            state.isLocked = physicalLeftHandFist;
+            badge.innerText = state.isLocked ? "左手锁定生效" : `${res.multiHandLandmarks.length}只手操作中`;
+            badge.className = state.isLocked ? "badge badge-locked" : "badge badge-live";
+
+            currentHandStates.forEach((h, i) => {
+                const lPos = state.lastHandPositions[i];
+                if (lPos) {
+                    const dx = h.pos.x - lPos.x;
+                    const dy = h.pos.y - lPos.y;
+                    state.targetRotation.y += dx * CONFIG.interaction.rotSensitivityY / currentHandStates.length;
+                    if (!state.isLocked) {
+                        state.targetRotation.x += dy * CONFIG.interaction.rotSensitivityX / currentHandStates.length;
+                        if (!h.isLeft) {
+                            const lPinch = state.lastPinchDistances[i];
+                            if (lPinch > 0 && !h.isFist) {
+                                const dPinch = h.pinch - lPinch;
+                                if (Math.abs(dPinch) > 0.002) {
+                                    state.targetScale += dPinch * 6.5; 
+                                    state.targetScale = Math.max(CONFIG.interaction.minScale, Math.min(CONFIG.interaction.maxScale, state.targetScale));
+                                }
+                            }
+                        }
+                    }
+                }
+            });
+
+            state.lastHandPositions = currentHandStates.map(s => s.pos);
+            state.lastPinchDistances = currentHandStates.map(s => s.pinch);
+        } else {
+            state.lastHandPositions = [];
+            state.lastPinchDistances = [0, 0];
+            badge.innerText = "等待手势...";
+            badge.className = "badge badge-off";
+        }
+        ctx.restore();
+    });
+
+    new Camera(video, { onFrame: async () => await hands.send({image: video}), width: 640, height: 480 }).start();
+}
+
+/**
+ * 4. 动画更新
+ */
+function animate() {
+    requestAnimationFrame(animate);
+    state.currentRotation.x += (state.targetRotation.x - state.currentRotation.x) * CONFIG.interaction.lerpFactor;
+    state.currentRotation.y += (state.targetRotation.y - state.currentRotation.y) * CONFIG.interaction.lerpFactor;
+    state.currentScale += (state.targetScale - state.currentScale) * CONFIG.interaction.lerpFactor;
+
+    if (state.model) {
+        state.model.rotation.x = state.currentRotation.x;
+        state.model.rotation.y = state.currentRotation.y;
+        const b = 1 + Math.sin(Date.now() * 0.0012) * 0.012;
+        state.model.scale.set(state.currentScale * b, state.currentScale * b, state.currentScale * b);
+        if (state.lastHandPositions.length === 0) state.targetRotation.y += 0.0015;
+    }
+    renderer.render(scene, camera);
+}
+
+window.onload = () => {
+    createWillowShell();
+    initGestureSystem();
+    animate();
+    setTimeout(() => {
+        document.getElementById('loading-screen').style.opacity = '0';
+        setTimeout(() => document.getElementById('loading-screen').style.display = 'none', 1000);
+    }, 2000);
+};
+
+window.onresize = () => {
+    state.width = window.innerWidth;
+    state.height = window.innerHeight;
+    camera.aspect = state.width / state.height;
+    camera.updateProjectionMatrix();
+    renderer.setSize(state.width, state.height);
+};
+</script>
+</body>
+</html>
